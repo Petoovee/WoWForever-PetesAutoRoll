@@ -1,0 +1,9 @@
+## Interface: 16001
+## Title: SmartRoll
+## Notes: Auto Need/Greed/Pass: unknown recipes and enchanting mats for your professions, gear upgrades in your armor type (with SmartRoll_Pawn), pass when bags are full.
+## Author: petoovee
+## Version: 1.1
+## SavedVariables: SmartRollDB
+
+SmartRoll.lua
+Options.lua
