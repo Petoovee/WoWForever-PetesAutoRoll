@@ -1,0 +1,9 @@
+## Interface: 16001
+## Title: Pete's AutoRoll
+## Notes: Auto Need/Greed/Pass: unknown recipes and enchanting mats for your professions, gear upgrades (with Pete's AutoRoll: Pawn), pass when bags are full.
+## Author: petoovee
+## Version: 1.1
+## SavedVariables: PetesAutoRollDB
+
+PetesAutoRoll.lua
+Options.lua

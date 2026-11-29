@@ -1,10 +1,17 @@
--- SmartRoll_Pawn party report: party members are inspected in the background out of combat (on joining
+-- Pete's AutoRoll: Pawn party report: party members are inspected in the background out of combat (on joining
 -- and every 30s for anyone whose data is stale). When a roll starts, the item is rated from those
 -- saved inspects with the Pawn scale for each member's spec (group role first, then talents), and every member's upgrade % is printed
--- to your own chat window. No inspect happens on the roll itself. With "/smartroll announce on",
+-- to your own chat window. No inspect happens on the roll itself. With "/par announce on",
 -- one line naming the biggest upgrade also goes to party chat, when it is at least
--- SmartRollDB.announcePct (default 1%) or an empty slot.
-local API = SmartRoll
+-- PetesAutoRollDB.announcePct (default 1%) or an empty slot. The same ratings let Upgrades.lua
+-- Greed when someone else gains much more.
+local _, ns = ...
+local API = PetesAutoRoll
+-- Armor a class can wear: {below level 40, from level 40}. 1 cloth, 2 leather, 3 mail, 4 plate.
+local CLASS_ARMOR = {
+	WARRIOR = { 3, 4 }, PALADIN = { 3, 4 }, HUNTER = { 2, 3 }, SHAMAN = { 2, 3 },
+	ROGUE = { 2, 2 }, DRUID = { 2, 2 }, PRIEST = { 1, 1 }, MAGE = { 1, 1 }, WARLOCK = { 1, 1 },
+}
 local SLOTS = {
 	INVTYPE_HEAD = { 1 }, INVTYPE_NECK = { 2 }, INVTYPE_SHOULDER = { 3 }, INVTYPE_CHEST = { 5 }, INVTYPE_ROBE = { 5 },
 	INVTYPE_WAIST = { 6 }, INVTYPE_LEGS = { 7 }, INVTYPE_FEET = { 8 }, INVTYPE_WRIST = { 9 }, INVTYPE_HAND = { 10 },
@@ -47,28 +54,57 @@ local function Value(link, scale)
 	return PawnGetItemValue(item.Stats, item.Level, item.SocketBonusStats, scale, false, true, true) or 0
 end
 
-local function Report(link, tries)
+-- Item links someone wears, by slot (for a party member: read during their inspect).
+function ns.EquippedLinks(unit)
+	local links = {}
+	for _, slot in ipairs(GEAR_SLOTS) do links[slot] = GetInventoryItemLink(unit, slot) end
+	return links
+end
+
+-- How strong an item is for someone next to the gear they wear: its Pawn value over the value of
+-- their average equipped piece, on their scale (1.8 = 80% better than their average piece).
+-- Raw Pawn values can't be compared between people, since each class's scale has its own size;
+-- this can. It's what decides between two empty slots. nil when they wear nothing Pawn values;
+-- missing is true when some of their items aren't in the game's cache yet.
+function ns.Strength(link, scaleName, links)
+	local total, n, missing = 0, 0, false
+	for _, slot in ipairs(GEAR_SLOTS) do
+		local v = links[slot] and Value(links[slot], scaleName)
+		if links[slot] and v == nil then missing = true end
+		if v and v > 0 then total, n = total + v, n + 1 end
+	end
+	local v = Value(link, scaleName)
+	if n == 0 or not v then return nil, missing end
+	return v / (total / n), missing
+end
+
+-- " (1.8x their average piece)" for the report
+local function StrengthText(strength, whose)
+	return strength and format(" (%.1fx %s average piece)", strength, whose) or ""
+end
+
+-- Can they wear it? Armor up to their heaviest type for their level (a druid can wear cloth);
+-- anything that isn't cloth, leather, mail or plate is left to their Pawn scale.
+local function CanWear(data, equipLoc, classID, subclassID)
+	if classID ~= 4 or subclassID < 1 or subclassID > 4 or equipLoc == "INVTYPE_CLOAK" then return true end
+	local armor = CLASS_ARMOR[data.class] or { 1, 1 }
+	return subclassID <= armor[data.level >= 40 and 2 or 1]
+end
+
+-- Every party member's upgrade from link, from their saved inspect and the Pawn scale for their
+-- spec: rows of { pct, who, text, strength }. pct is the upgrade (0.12 = +12%, 0 or less = none),
+-- math.huge for an empty slot, -2 can't use it, -3 not inspected or spec unknown. strength
+-- (see ns.Strength) is set for empty slots.
+-- missing is true when some equipped item isn't in the game's cache yet (asking Pawn about it
+-- makes the client load it, so ask again shortly). Returns nil when link isn't gear.
+function ns.RateParty(link)
 	local _, _, _, _, minLevel, _, _, _, equipLoc, _, _, classID, subclassID = C_Item.GetItemInfo(link)
 	local slots = equipLoc and SLOTS[equipLoc]
-	if not slots or not PawnGetItemData then return end -- not gear, or Pawn missing
-	if not PawnGetItemData(link) then
-		if (tries or 0) < 10 then C_Timer.After(0.5, function() Report(link, (tries or 0) + 1) end) end
-		return
-	end
-	local rows = {}
-	local best = nil
-	for _, upgrade in ipairs(PawnIsItemAnUpgrade(PawnGetItemData(link)) or {}) do
-		best = math.max(best or 0, upgrade.PercentUpgrade)
-	end
-	-- Pawn reports an empty slot as PawnBigUpgradeThreshold (100 = +10000%): rank it like a party member's empty slot.
-	local empty = best and PawnBigUpgradeThreshold and best >= PawnBigUpgradeThreshold
-	tinsert(rows, { pct = empty and math.huge or best or -1, who = UnitName("player"), text = "You: " .. (empty and "|cff00ff00empty slot|r"
-		or best and format("|cff00ff00+%.0f%%|r", best * 100) or "no upgrade") })
-
-	local missing = false -- some equipped item isn't in the game's item cache yet
+	if not slots then return nil end
+	local rows, missing = {}, false
 	for i = 1, GetNumSubgroupMembers() do
 		local unit = "party" .. i
-		local name, data = UnitName(unit), SmartRollDB.party[UnitGUID(unit) or ""]
+		local name, data = UnitName(unit), PetesAutoRollDB.party[UnitGUID(unit) or ""]
 		if not data then
 			tinsert(rows, { pct = -3, who = name, text = name .. ": |cff888888not inspected yet|r" })
 		else
@@ -78,11 +114,11 @@ local function Report(link, tries)
 				if specID and scale.Provider == "Classic" and scale.ClassID == data.classID and scale.SpecID == specID then scaleName = thisName end
 			end
 			local newValue = scaleName and Value(link, scaleName) or 0
-			local result, pct
+			local result, pct, strength
 			if not scaleName then
 				result, pct = "|cff888888spec unknown|r", -3
-			elseif API.IsArmorType(equipLoc, classID, subclassID) and subclassID ~= API.ArmorFor(data.class, data.level) then
-				result, pct = "not their armor type", -2
+			elseif not CanWear(data, equipLoc, classID, subclassID) then
+				result, pct = "can't wear it", -2
 			elseif newValue <= 0 then
 				result, pct = "can't use", -2
 			else
@@ -101,7 +137,10 @@ local function Report(link, tries)
 					end
 				end
 				if not current or current <= 0 then
-					result, pct = "|cff00ff00empty slot|r", math.huge
+					local loading
+					strength, loading = ns.Strength(link, scaleName, data.links)
+					missing = missing or loading
+					result, pct = "|cff00ff00empty slot|r" .. StrengthText(strength, "their"), math.huge
 				else
 					pct = (newValue - current) / current
 					result = pct > 0 and format("|cff00ff00+%.0f%%|r", pct * 100) or "no upgrade"
@@ -109,30 +148,47 @@ local function Report(link, tries)
 			end
 			local age = time() - data.time
 			local spec = PawnLocal.Specs[data.classID] and PawnLocal.Specs[data.classID][specID]
-			tinsert(rows, { pct = pct, who = name, text = format("%s (%s%s %d): %s%s%s", name, spec and (spec.Name .. " ") or "",
+			tinsert(rows, { pct = pct, who = name, strength = strength, text = format("%s (%s%s %d): %s%s%s", name, spec and (spec.Name .. " ") or "",
 				data.className, data.level, result, (minLevel or 0) > data.level and format(" |cffff8800(needs %d)|r", minLevel) or "",
 				age > REFRESH_AFTER and format(" |cff888888[gear %dm old]|r", age / 60) or "") })
 		end
 	end
-	if missing and (tries or 0) < 10 then -- asking Pawn above makes the client load them; try again shortly
-		C_Timer.After(1, function() Report(link, (tries or 0) + 1) end)
+	return rows, missing
+end
+
+local function Report(link, tries)
+	tries = tries or 0
+	local mine, loading, myScale = ns.MyUpgrade(link)
+	local rows, missing = ns.RateParty(link)
+	if not rows then return end -- not gear
+	local myStrength, myMissing = nil, false
+	if mine == math.huge then myStrength, myMissing = ns.Strength(link, myScale, ns.EquippedLinks("player")) end
+	if (loading or missing or myMissing) and tries < 10 then
+		C_Timer.After(loading and 0.5 or 1, function() Report(link, tries + 1) end)
 		return
 	end
-	sort(rows, function(a, b) return a.pct > b.pct end)
-	if SmartRollDB.partyReport then
-		print("|cff33ccffSmartRoll|r " .. link .. ":")
+	if loading then return end -- the item itself never loaded
+	tinsert(rows, { pct = mine or -1, who = UnitName("player"), strength = myStrength, text = "You: " .. (mine == math.huge
+		and "|cff00ff00empty slot|r" .. StrengthText(myStrength, "your") or mine and format("|cff00ff00+%.0f%%|r", mine * 100) or "no upgrade") })
+	-- Biggest upgrade first; between empty slots, whoever the item is strongest for
+	sort(rows, function(a, b)
+		if a.pct ~= b.pct then return a.pct > b.pct end
+		return (a.strength or 0) > (b.strength or 0)
+	end)
+	if PetesAutoRollDB.partyReport then
+		print("|cff33ccffPete's AutoRoll|r " .. link .. ":")
 		for _, row in ipairs(rows) do print("   " .. row.text) end
 	end
 	local top = rows[1]
-	if SmartRollDB.partyAnnounce and top and top.pct > 0 and top.pct * 100 >= (SmartRollDB.announcePct or 1) then
+	if PetesAutoRollDB.partyAnnounce and top and top.pct > 0 and top.pct * 100 >= (PetesAutoRollDB.announcePct or 1) then
 		-- Party chat takes no color codes, only the item link. Chat can be locked right after a
 		-- boss (combat, encounter): wait for it to open, up to 30 s, while still in a party.
-		-- Everyone tied at the top (several empty slots, or the same %) is named, in report order.
+		-- Everyone tied at the top (the same %, or empty slots the item is as strong for) is named, in report order.
 		local names = {}
 		for _, row in ipairs(rows) do
-			if row.pct == top.pct then names[#names + 1] = row.who end
+			if row.pct == top.pct and row.strength == top.strength then names[#names + 1] = row.who end
 		end
-		local msg = format("SmartRoll: %s - biggest upgrade: %s (%s)", link, table.concat(names, ", "),
+		local msg = format("Pete's AutoRoll: %s - biggest upgrade: %s (%s)", link, table.concat(names, ", "),
 			top.pct == math.huge and "empty slot" or format("+%.0f%%", top.pct * 100))
 		local function Send(wait)
 			if not IsInGroup() or IsInRaid() then return end
@@ -165,11 +221,16 @@ end
 
 local function QueueParty() -- members never inspected, or whose data is older than REFRESH_AFTER
 	for i = 1, GetNumSubgroupMembers() do
-		local data = SmartRollDB.party[UnitGUID("party" .. i) or ""]
+		local data = PetesAutoRollDB.party[UnitGUID("party" .. i) or ""]
 		local wanted = not data or time() - data.time > REFRESH_AFTER
 		if wanted and not tContains(queue, "party" .. i) then tinsert(queue, "party" .. i) end
 	end
 	NextInspect()
+end
+
+-- Party members are inspected whenever something uses their gear: the report, the announce, or yielding.
+local function WantInspects()
+	return (PetesAutoRollDB.partyReport or PetesAutoRollDB.partyAnnounce or PetesAutoRollDB.yield) and IsInGroup() and not IsInRaid() and not InCombatLockdown()
 end
 
 local frame = CreateFrame("Frame")
@@ -179,25 +240,23 @@ frame:RegisterEvent("INSPECT_READY")
 frame:RegisterEvent("GROUP_ROSTER_UPDATE")
 frame:SetScript("OnEvent", function(_, event, arg1)
 	if event == "PLAYER_LOGIN" then
-		SmartRollDB.party = SmartRollDB.party or {}
-		for guid, data in pairs(SmartRollDB.party) do -- forget gear older than a week
-			if time() - data.time > 7 * 86400 then SmartRollDB.party[guid] = nil end
+		PetesAutoRollDB.party = PetesAutoRollDB.party or {}
+		for guid, data in pairs(PetesAutoRollDB.party) do -- forget gear older than a week
+			if time() - data.time > 7 * 86400 then PetesAutoRollDB.party[guid] = nil end
 		end
-		C_Timer.NewTicker(30, function()
-			if SmartRollDB.partyReport and IsInGroup() and not IsInRaid() and not InCombatLockdown() then QueueParty() end
-		end)
-	elseif event == "START_LOOT_ROLL" and (SmartRollDB.partyReport or SmartRollDB.partyAnnounce) and IsInGroup() and not IsInRaid() then
+		C_Timer.NewTicker(30, function() if WantInspects() then QueueParty() end end)
+	elseif event == "START_LOOT_ROLL" and (PetesAutoRollDB.partyReport or PetesAutoRollDB.partyAnnounce) and IsInGroup() and not IsInRaid() then
 		local link = GetLootRollItemLink(arg1) -- report from the saved inspects; no inspecting mid-fight
 		if link then Report(link) end
-	elseif event == "GROUP_ROSTER_UPDATE" and SmartRollDB.partyReport and IsInGroup() and not IsInRaid() and not InCombatLockdown() then
+	elseif event == "GROUP_ROSTER_UPDATE" and WantInspects() then
 		QueueParty()
 	elseif event == "INSPECT_READY" and inspecting and arg1 == inspecting.guid then
 		local unit = inspecting.unit
 		C_Timer.After(0.3, function() -- give the client a moment to fill in the item links
 			if UnitGUID(unit) == arg1 then
 				local className, classFile, classID = UnitClass(unit)
-				local data = { time = time(), level = UnitLevel(unit), class = classFile, className = className, classID = classID, links = {} }
-				for _, slot in ipairs(GEAR_SLOTS) do data.links[slot] = GetInventoryItemLink(unit, slot) end
+				local data = { time = time(), level = UnitLevel(unit), class = classFile, className = className, classID = classID,
+					links = ns.EquippedLinks(unit) }
 				-- Their spec = the talent tree with the most points, read before ClearInspectPlayer clears it.
 				-- Forever puts the three trees side by side in one modern talent tree: x < 4000 is tree 1,
 				-- < 8000 tree 2, the rest tree 3, the same order as Pawn's spec numbers (Warrior: Arms, Fury, Prot) except druids, fixed below.
@@ -225,7 +284,7 @@ frame:SetScript("OnEvent", function(_, event, arg1)
 				-- Feral stays Damage here; SpecFor makes it Tank when their group role says so.
 				if classID == 11 and data.specIndex == 3 then data.specIndex = 4 end
 				data.points = points -- per tree, for SpecFor
-				if next(data.links) then SmartRollDB.party[arg1] = data end -- empty = inspect came back blank
+				if next(data.links) then PetesAutoRollDB.party[arg1] = data end -- empty = inspect came back blank
 			end
 			ClearInspectPlayer()
 			inspecting = nil
@@ -234,8 +293,7 @@ frame:SetScript("OnEvent", function(_, event, arg1)
 	end
 end)
 
--- Settings page rows (below Upgrades.lua's Need threshold) and slash commands
-API.Options.AddHeader("Party (not raids)")
+-- Settings page rows (under Upgrades.lua's "Party" header) and slash commands
 API.Options.AddCheck("partyReport", "Party report in my chat",
 	"When a roll starts in a party, print every member's upgrade % for the item to your own chat window. Each member is rated with the Pawn scale for their group role and talents.")
 API.Options.AddCheck("partyAnnounce", "Announce the biggest upgrade in party chat",
@@ -245,17 +303,17 @@ API.Options.AddStepper("announcePct", 1, "Announce only upgrades of at least %s%
 local function OnOff(key)
 	return function(value)
 		if value ~= "on" and value ~= "off" then return false end
-		SmartRollDB[key] = value == "on"
+		PetesAutoRollDB[key] = value == "on"
 	end
 end
 API.RegisterCommand("party", OnOff("partyReport"), "party on | party off")
 API.RegisterCommand("announce", OnOff("partyAnnounce"), "announce on | announce off")
 API.RegisterCommand("announcepct", function(value)
 	if not tonumber(value) then return false end
-	SmartRollDB.announcePct = tonumber(value)
+	PetesAutoRollDB.announcePct = tonumber(value)
 end, "announcepct <number>")
 API.RegisterStatus(function()
 	return format("Party report %s. Party chat announce %s (from %s%%).",
-		SmartRollDB.partyReport and "|cff00ff00on|r" or "|cffff0000off|r",
-		SmartRollDB.partyAnnounce and "|cff00ff00on|r" or "|cffff0000off|r", SmartRollDB.announcePct or 1)
+		PetesAutoRollDB.partyReport and "|cff00ff00on|r" or "|cffff0000off|r",
+		PetesAutoRollDB.partyAnnounce and "|cff00ff00on|r" or "|cffff0000off|r", PetesAutoRollDB.announcePct or 1)
 end)

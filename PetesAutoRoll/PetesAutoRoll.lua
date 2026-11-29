@@ -1,17 +1,12 @@
--- SmartRoll: Need on unknown recipes for your professions (and enchanting mats if you are an
--- enchanter), Greed on everything else, Pass when there is no bag room. Gear is Needed when a
--- gear rule wants it and it's your armor type; the rules come from other addons
--- (SmartRoll_Pawn: Pawn upgrades), registered through the global SmartRoll API at the end.
+-- Pete's AutoRoll: Need on unknown recipes for your professions (and enchanting mats if you are an
+-- enchanter), Greed on everything else, Pass when there is no bag room. Gear is Needed or
+-- Greeded as gear rules say; the rules come from other addons (Pete's AutoRoll: Pawn: Pawn upgrades),
+-- registered through the global PetesAutoRoll API below.
 local _, ns = ...
 local API = {}
-SmartRoll = API
+PetesAutoRoll = API
 local PASS, NEED, GREED = 0, 1, 2
 local ROLL_NAMES = { [PASS] = "|cffaaaaaaPass|r", [NEED] = "|cff00ff00Need|r", [GREED] = "|cffffd100Greed|r" }
--- Armor subclass per class: {below level 40, from level 40}. 1 cloth, 2 leather, 3 mail, 4 plate.
-local CLASS_ARMOR = {
-	WARRIOR = { 3, 4 }, PALADIN = { 3, 4 }, HUNTER = { 2, 3 }, SHAMAN = { 2, 3 },
-	ROGUE = { 2, 2 }, DRUID = { 2, 2 }, PRIEST = { 1, 1 }, MAGE = { 1, 1 }, WARLOCK = { 1, 1 },
-}
 -- Vanilla dusts, essences, shards and Nexus Crystal (backup for the Enchanting item subclass check)
 local ENCHANT_MATS = {}
 for _, id in ipairs({ 10940, 11083, 11137, 11176, 16204, 10938, 10939, 10998, 11082, 11134, 11135, 11174, 11175,
@@ -24,33 +19,24 @@ local myKey = UnitName("player") .. "-" .. GetRealmName() -- known recipes are s
 local gearRules, commands, usages, statuses = {}, {}, {}, {}
 
 ---------------------------------------------------------------------------------------------
--- The API other SmartRoll addons use
+-- The API other Pete's AutoRoll addons use
 ---------------------------------------------------------------------------------------------
 
--- The armor subclass a class wears at a level (1 cloth, 2 leather, 3 mail, 4 plate).
-function API.ArmorFor(classFile, level)
-	local armor = CLASS_ARMOR[classFile] or { 1, 1 }
-	return level >= 40 and armor[2] or armor[1]
-end
-
--- Is this cloth, leather, mail or plate armor (cloaks are cloth for everyone, so no)?
-function API.IsArmorType(equipLoc, classID, subclassID)
-	return classID == 4 and subclassID >= 1 and subclassID <= 4 and equipLoc ~= "INVTYPE_CLOAK"
-end
-
--- rule(link) is asked about each piece of gear in your armor type (or with none) that drops.
--- It returns "need", reason to Need it; "wait" when its item data isn't loaded yet (asked again
--- shortly, up to 5 s); nothing for no opinion. The first rule saying "need" wins.
+-- rule(link, lastTry) is asked about each piece of gear that drops. It returns "need", reason
+-- to Need it; "greed", reason to Greed it whatever later rules say; "wait" when data it needs
+-- isn't loaded yet (asked again shortly, up to 5 s; lastTry is true on the final ask, so answer
+-- with what you have); nothing for no opinion. The first rule saying "need" or "greed" wins.
+-- Whether you can use the item at all is the game's call: a Need it doesn't allow becomes Greed.
 function API.RegisterGearRule(rule) tinsert(gearRules, rule) end
 
--- "/smartroll <name> <value>" runs fn(value); fn returns false when the value is no good,
+-- "/par <name> <value>" runs fn(value); fn returns false when the value is no good,
 -- and the usage line is printed. usage is that command's part of the usage line.
 function API.RegisterCommand(name, fn, usage)
 	commands[name] = fn
 	tinsert(usages, usage)
 end
 
--- fn() returns one or two sentences for the status line "/smartroll <anything>" prints.
+-- fn() returns one or two sentences for the status line "/par <anything>" prints.
 function API.RegisterStatus(fn) tinsert(statuses, fn) end
 
 ---------------------------------------------------------------------------------------------
@@ -66,7 +52,7 @@ frame:RegisterEvent("TRADE_SKILL_LIST_UPDATE")
 frame:RegisterEvent("NEW_RECIPE_LEARNED")
 
 local function Decide(rollID, tries)
-	if not SmartRollDB.enabled then return end
+	if not PetesAutoRollDB.enabled then return end
 	local _, _, count, _, _, canNeed, canGreed = GetLootRollItemInfo(rollID)
 	local link = GetLootRollItemLink(rollID)
 	if not link then return end -- roll already over
@@ -89,7 +75,7 @@ local function Decide(rollID, tries)
 			-- Known if it's in the list saved from your profession windows ("Pattern: X" teaches recipe "X"),
 			-- or the tooltip says "Already known"
 			local recipeName = strmatch(C_Item.GetItemInfo(link) or "", "^[^:]+:%s*(.+)$")
-			local known = recipeName and SmartRollDB.known[myKey][recipeName] or false
+			local known = recipeName and PetesAutoRollDB.known[myKey][recipeName] or false
 			local tip = C_TooltipInfo and C_TooltipInfo.GetHyperlink(link)
 			if not known and #(tip and tip.lines or {}) < 2 and tries < 10 then return Retry() end -- tooltip not loaded yet
 			for _, line in ipairs(tip and tip.lines or {}) do
@@ -97,15 +83,12 @@ local function Decide(rollID, tries)
 			end
 			if not known then roll, reason = NEED, "new recipe" end
 		end
-	-- Rule 3: gear in your armor type (or with no armor type) that a gear rule wants
+	-- Rule 3: gear, as the gear rules say
 	elseif isGear then
-		local myArmor = API.ArmorFor(select(2, UnitClass("player")), UnitLevel("player"))
-		if not API.IsArmorType(equipLoc, classID, subclassID) or subclassID == myArmor then
-			for _, rule in ipairs(gearRules) do
-				local want, why = rule(link)
-				if want == "wait" and tries < 10 then return Retry() end
-				if want == "need" then roll, reason = NEED, why break end
-			end
+		for _, rule in ipairs(gearRules) do
+			local want, why = rule(link, tries >= 10)
+			if want == "wait" and tries < 10 then return Retry() end
+			if want == "need" or want == "greed" then roll, reason = want == "need" and NEED or GREED, why break end
 		end
 	end
 	if roll == NEED and not canNeed then roll, reason = GREED, "can't Need this" end
@@ -127,15 +110,15 @@ local function Decide(rollID, tries)
 
 	myRolls[rollID] = roll
 	RollOnLoot(rollID, roll)
-	print(format("|cff33ccffSmartRoll|r: %s on %s%s", ROLL_NAMES[roll], link, reason and (" (" .. reason .. ")") or ""))
+	print(format("|cff33ccffPete's AutoRoll|r: %s on %s%s", ROLL_NAMES[roll], link, reason and (" (" .. reason .. ")") or ""))
 end
 
 frame:SetScript("OnEvent", function(_, event, arg1, arg2)
-	if event == "ADDON_LOADED" and arg1 == "SmartRoll" then
-		SmartRollDB = SmartRollDB or {}
-		if SmartRollDB.enabled == nil then SmartRollDB.enabled = true end
-		SmartRollDB.known = SmartRollDB.known or {}
-		SmartRollDB.known[myKey] = SmartRollDB.known[myKey] or {}
+	if event == "ADDON_LOADED" and arg1 == "PetesAutoRoll" then
+		PetesAutoRollDB = PetesAutoRollDB or {}
+		if PetesAutoRollDB.enabled == nil then PetesAutoRollDB.enabled = true end
+		PetesAutoRollDB.known = PetesAutoRollDB.known or {}
+		PetesAutoRollDB.known[myKey] = PetesAutoRollDB.known[myKey] or {}
 	elseif event == "TRADE_SKILL_SHOW" or event == "TRADE_SKILL_LIST_UPDATE" then
 		-- Your own profession window is open: remember every recipe you know.
 		-- (Forever doesn't let addons open professions themselves, so this is the only time the list is readable.)
@@ -144,35 +127,36 @@ frame:SetScript("OnEvent", function(_, event, arg1, arg2)
 		if not linked and not guild then
 			for _, recipeID in ipairs(C_TradeSkillUI.GetAllRecipeIDs() or {}) do
 				local info = C_TradeSkillUI.GetRecipeInfo(recipeID)
-				if info and info.learned and info.name then SmartRollDB.known[myKey][info.name] = true end
+				if info and info.learned and info.name then PetesAutoRollDB.known[myKey][info.name] = true end
 			end
 		end
 	elseif event == "NEW_RECIPE_LEARNED" then
 		local info = C_TradeSkillUI.GetRecipeInfo(arg1)
 		local name = (info and info.name) or (C_Spell and C_Spell.GetSpellName and C_Spell.GetSpellName(arg1))
-		if name then SmartRollDB.known[myKey][name] = true end
+		if name then PetesAutoRollDB.known[myKey][name] = true end
 	elseif event == "START_LOOT_ROLL" then
 		Decide(arg1, 0)
 	elseif event == "CONFIRM_LOOT_ROLL" and myRolls[arg1] == arg2 then
-		-- Bind-on-pickup confirmation for a roll SmartRoll made itself
+		-- Bind-on-pickup confirmation for a roll Pete's AutoRoll made itself
 		ConfirmLootRoll(arg1, arg2)
 		StaticPopup_Hide("CONFIRM_LOOT_ROLL")
 	end
 end)
 
-SLASH_SMARTROLL1 = "/smartroll"
-SlashCmdList.SMARTROLL = function(msg)
+SLASH_PETESAUTOROLL1 = "/par"
+SLASH_PETESAUTOROLL2 = "/petesautoroll"
+SlashCmdList.PETESAUTOROLL = function(msg)
 	local cmd, value = strsplit(" ", strlower(strtrim(msg or "")))
 	if cmd == "" then ns.OpenOptions() return end
 	if cmd == "on" or cmd == "off" then
-		SmartRollDB.enabled = cmd == "on"
+		PetesAutoRollDB.enabled = cmd == "on"
 	elseif not commands[cmd] or commands[cmd](value) == false then
-		print("|cff33ccffSmartRoll|r: /smartroll (settings page) | on | off" .. (#usages > 0 and " | " .. table.concat(usages, " | ") or ""))
+		print("|cff33ccffPete's AutoRoll|r: /par (settings page) | on | off" .. (#usages > 0 and " | " .. table.concat(usages, " | ") or ""))
 	end
-	local parts = { format("|cff33ccffSmartRoll|r is %s.", SmartRollDB.enabled and "|cff00ff00on|r" or "|cffff0000off|r") }
+	local parts = { format("|cff33ccffPete's AutoRoll|r is %s.", PetesAutoRollDB.enabled and "|cff00ff00on|r" or "|cffff0000off|r") }
 	for _, status in ipairs(statuses) do tinsert(parts, status()) end
 	local numKnown = 0
-	for _ in pairs(SmartRollDB.known[myKey]) do numKnown = numKnown + 1 end
+	for _ in pairs(PetesAutoRollDB.known[myKey]) do numKnown = numKnown + 1 end
 	tinsert(parts, format("%d known recipes remembered%s.", numKnown, numKnown == 0 and " (open each profession window once)" or ""))
 	print(table.concat(parts, " "))
 end
