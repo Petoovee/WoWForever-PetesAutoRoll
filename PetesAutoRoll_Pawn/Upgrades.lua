@@ -1,4 +1,4 @@
--- Pete's AutoRoll: Pawn: Need on gear Pawn rates as an upgrade of at least PetesAutoRollDB.pct percent
+-- Pete's AutoRoll Connector: Pawn: Need on gear Pawn rates as an upgrade of at least PetesAutoRollDB.pct percent
 -- (default 5), in any armor you can wear: on Forever, Pawn counts cloth upgrades for a druid too.
 -- With "Greed when someone in the party gains much more" on (PetesAutoRollDB.yield), it Greeds
 -- instead when a party member's upgrade beats yours by PetesAutoRollDB.yieldPct percentage points or

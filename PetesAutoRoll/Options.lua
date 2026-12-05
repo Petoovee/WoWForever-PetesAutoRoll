@@ -17,7 +17,7 @@ title:SetPoint("TOPLEFT", 16, -16)
 title:SetText("Pete's AutoRoll")
 local sub = panel:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
 sub:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 0, -6)
-sub:SetText("Automatic Need / Greed / Pass. Gear upgrades and party reports come from Pete's AutoRoll: Pawn.")
+sub:SetText("Automatic Need / Greed / Pass. Gear upgrades and party reports come from Pete's AutoRoll Connector: Pawn or Pete's AutoRoll Connector: Gear Judge.")
 
 local y = -60 -- where the next row goes
 local refreshers = {} -- re-read PetesAutoRollDB when the page opens
@@ -79,7 +79,52 @@ function O.AddStepper(key, default, label)
 end
 
 O.AddCheck("enabled", "Roll automatically",
-	"Need on unknown recipes for your professions, enchanting mats if you enchant, and gear upgrades (with Pete's AutoRoll: Pawn). Greed on everything else. Pass when your bags are full.")
+	"Need on unknown recipes for your professions, enchanting mats if you enchant, and gear upgrades (with Pete's AutoRoll Connector: Pawn or Pete's AutoRoll Connector: Gear Judge). Greed on everything else. Pass when your bags are full.")
+
+-- Which connector judges gear: one tick per connector installed. A switch takes a reload.
+O.AddHeader("Gear judged by")
+do
+	local ticks = {}
+	local note = panel:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+	local reload = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
+	local function Refresh()
+		-- The saved choice while it is installed, else the one loaded.
+		local want = ns.connector and ns.connector.addon
+		for _, cb in ipairs(ticks) do
+			if cb.addon == PetesAutoRollDB.connector then want = cb.addon end
+		end
+		for _, cb in ipairs(ticks) do cb:SetChecked(cb.addon == want) end
+		local switching = want ~= nil and want ~= (ns.connector and ns.connector.addon)
+		note:SetText(switching and "Reload to switch." or ns.ConnectorStatus())
+		reload:SetShown(switching)
+	end
+	for _, c in ipairs(ns.Connectors()) do
+		local cb = CreateFrame("CheckButton", nil, panel, "UICheckButtonTemplate")
+		cb:SetSize(26, 26)
+		cb:SetPoint("TOPLEFT", 16, y)
+		cb.addon = c.addon
+		local text = cb.Text or cb.text or cb:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+		text:ClearAllPoints()
+		text:SetPoint("LEFT", cb, "RIGHT", 2, 0)
+		text:SetFontObject("GameFontHighlight")
+		text:SetText(format("%s  |cff888888%s%s|r", c.label, c.addon, c.loadable and "" or ", can't load"))
+		cb:SetScript("OnClick", function()
+			PetesAutoRollDB.connector = c.addon
+			Refresh()
+		end)
+		tinsert(ticks, cb)
+		y = y - 26
+	end
+	note:SetPoint("TOPLEFT", 20, y - 4)
+	note:SetJustifyH("LEFT")
+	reload:SetSize(80, 22)
+	reload:SetPoint("LEFT", note, "RIGHT", 10, 0)
+	reload:SetText("Reload")
+	reload:SetScript("OnClick", function() ReloadUI() end)
+	reload:Hide()
+	tinsert(refreshers, Refresh)
+	y = y - 30
+end
 
 local recipes = panel:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
 recipes:SetJustifyH("LEFT")

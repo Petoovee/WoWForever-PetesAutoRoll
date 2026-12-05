@@ -1,0 +1,13 @@
+## Interface: 16001
+## Title: Pete's AutoRoll Connector: Gear Judge
+## Notes: Pete's AutoRoll's Sharpie's Gear Judge side: Need on Gear Judge upgrades (or Greed when a party member gains much more), and every party member's upgrade % for each roll (from their own Gear Judge, or simulated from an inspect). Pete's AutoRoll loads it when it is the chosen connector.
+## Author: petoovee
+## Version: 1.1
+## Dependencies: PetesAutoRoll, SharpiesGearJudge
+## LoadOnDemand: 1
+## Group: PetesAutoRoll
+## X-PetesAutoRoll-Connector: Gear Judge
+
+Simulate.lua
+Inspect.lua
+GearJudge.lua

@@ -1,7 +1,8 @@
 -- Pete's AutoRoll: Need on unknown recipes for your professions (and enchanting mats if you are an
 -- enchanter), Greed on everything else, Pass when there is no bag room. Gear is Needed or
--- Greeded as gear rules say; the rules come from other addons (Pete's AutoRoll: Pawn: Pawn upgrades),
--- registered through the global PetesAutoRoll API below.
+-- Greeded as gear rules say; the rules come from a connector addon (Pete's AutoRoll Connector: Pawn for
+-- Pawn upgrades, Pete's AutoRoll Connector: Gear Judge for Sharpie's Gear Judge upgrades), loaded on demand (see
+-- "Connectors" below) and registered through the global PetesAutoRoll API below.
 local _, ns = ...
 local API = {}
 PetesAutoRoll = API
@@ -38,6 +39,69 @@ end
 
 -- fn() returns one or two sentences for the status line "/par <anything>" prints.
 function API.RegisterStatus(fn) tinsert(statuses, fn) end
+
+---------------------------------------------------------------------------------------------
+-- Connectors
+---------------------------------------------------------------------------------------------
+
+-- A connector loads only on demand (## LoadOnDemand: 1) and names itself in its TOC with
+-- ## X-PetesAutoRoll-Connector: <label>. Pete's AutoRoll loads one, as soon as its own saved
+-- data is in (before PLAYER_LOGIN, which connectors may wait for): the one chosen on the
+-- settings page (PetesAutoRollDB.connector), else the first by label that the game can load.
+-- So a connector whose addon (Pawn, Sharpie's Gear Judge) is missing is never loaded, and two
+-- never roll at once. A switch takes a reload: a loaded addon can't be unloaded.
+local CONNECTOR_FIELD = "X-PetesAutoRoll-Connector"
+local AddOns = C_AddOns or {}
+local NumAddOns = AddOns.GetNumAddOns or GetNumAddOns
+local AddOnInfo = AddOns.GetAddOnInfo or GetAddOnInfo
+local AddOnMetadata = AddOns.GetAddOnMetadata or GetAddOnMetadata
+local LoadAddOnFn = AddOns.LoadAddOn or LoadAddOn
+
+-- The connectors installed: { { addon, label, loadable }, ... } by label. loadable is false
+-- when the game can't load it (what it connects to is missing or switched off).
+function ns.Connectors()
+	local out = {}
+	for i = 1, NumAddOns() or 0 do
+		local name, _, _, loadable = AddOnInfo(i)
+		local label = name and AddOnMetadata(name, CONNECTOR_FIELD)
+		if label and label ~= "" then out[#out + 1] = { addon = name, label = label, loadable = loadable ~= false } end
+	end
+	sort(out, function(a, b) return a.label < b.label end)
+	return out
+end
+
+-- ns.connector: the one loaded (or tried); ns.connectorFailure: why it didn't load.
+local function LoadConnector()
+	local list, pick = ns.Connectors(), nil
+	for _, c in ipairs(list) do
+		if c.addon == PetesAutoRollDB.connector then pick = c end
+	end
+	if not pick then
+		for _, c in ipairs(list) do
+			if c.loadable then pick = c break end
+		end
+	end
+	if not pick then return end
+	ns.connector = pick
+	local ok, loaded, reason = pcall(LoadAddOnFn, pick.addon)
+	if not (ok and loaded) then
+		reason = ok and reason or "failed"
+		ns.connectorFailure = _G["ADDON_" .. tostring(reason)] or tostring(reason or "failed")
+		print(format("|cff33ccffPete's AutoRoll|r: %s couldn't be loaded (%s), so gear isn't judged. Pick another on the settings page (/par).",
+			pick.addon, ns.connectorFailure))
+	end
+end
+
+-- One sentence for the status line and the settings page.
+function ns.ConnectorStatus()
+	local c = ns.connector
+	if not c then
+		return #ns.Connectors() == 0 and "No gear connector installed: gear is Greeded."
+			or "No gear connector can load: gear is Greeded."
+	end
+	if ns.connectorFailure then return format("%s couldn't be loaded (%s): gear is Greeded.", c.addon, ns.connectorFailure) end
+	return format("Gear judged by %s.", c.label)
+end
 
 ---------------------------------------------------------------------------------------------
 -- Rolling
@@ -119,6 +183,7 @@ frame:SetScript("OnEvent", function(_, event, arg1, arg2)
 		if PetesAutoRollDB.enabled == nil then PetesAutoRollDB.enabled = true end
 		PetesAutoRollDB.known = PetesAutoRollDB.known or {}
 		PetesAutoRollDB.known[myKey] = PetesAutoRollDB.known[myKey] or {}
+		LoadConnector()
 	elseif event == "TRADE_SKILL_SHOW" or event == "TRADE_SKILL_LIST_UPDATE" then
 		-- Your own profession window is open: remember every recipe you know.
 		-- (Forever doesn't let addons open professions themselves, so this is the only time the list is readable.)
@@ -153,7 +218,8 @@ SlashCmdList.PETESAUTOROLL = function(msg)
 	elseif not commands[cmd] or commands[cmd](value) == false then
 		print("|cff33ccffPete's AutoRoll|r: /par (settings page) | on | off" .. (#usages > 0 and " | " .. table.concat(usages, " | ") or ""))
 	end
-	local parts = { format("|cff33ccffPete's AutoRoll|r is %s.", PetesAutoRollDB.enabled and "|cff00ff00on|r" or "|cffff0000off|r") }
+	local parts = { format("|cff33ccffPete's AutoRoll|r is %s.", PetesAutoRollDB.enabled and "|cff00ff00on|r" or "|cffff0000off|r"),
+		ns.ConnectorStatus() }
 	for _, status in ipairs(statuses) do tinsert(parts, status()) end
 	local numKnown = 0
 	for _ in pairs(PetesAutoRollDB.known[myKey]) do numKnown = numKnown + 1 end

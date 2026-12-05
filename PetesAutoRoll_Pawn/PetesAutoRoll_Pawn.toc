@@ -1,10 +1,12 @@
 ## Interface: 16001
-## Title: Pete's AutoRoll: Pawn
+## Title: Pete's AutoRoll Connector: Pawn
 ## Notes: Pete's AutoRoll's Pawn side: Need on Pawn upgrades (or Greed when a party member gains much more), and every party member's upgrade % for each roll (spec from group role and talents).
 ## Author: petoovee
 ## Version: 1.1
 ## Dependencies: PetesAutoRoll, Pawn
+## LoadOnDemand: 1
 ## Group: PetesAutoRoll
+## X-PetesAutoRoll-Connector: Pawn
 
 Upgrades.lua
 Party.lua
