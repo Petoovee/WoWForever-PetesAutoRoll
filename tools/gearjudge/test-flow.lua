@@ -104,8 +104,27 @@ local all = table.concat(printed, "\n")
 Check(all:find("Mage: |cff00ff00%+1.0%%") ~= nil, "report: a real answer")
 Check(all:find("Rogue %(Combat%): |cff00ff00%+6.0%%|r |cff888888%(simulated%)") ~= nil, "report: a simulated member with their profile")
 Check(all:find("Newbie: |cff888888not inspected yet") ~= nil, "report: someone not inspected yet")
-Check(all:find("You %(Fire: Leveling%): |cff00ff00%+2.0%%|r |cff888888%(simulated: %+2.2%%%)") ~= nil, "report: yours, with your simulated % beside it")
+Check(all:find("You %(Fire: Leveling%): |cff00ff00%+2.0%%|r |cff888888%(simulated: %+2.2%%, Fire: Leveling%)") ~= nil, "report: yours, with your simulated % and its profile beside it")
 Check(chat[1] and chat[1]:find("biggest upgrade: Rogue %(%+6.0%%, Gear Judge%)"), "announce: " .. tostring(chat[1]))
 Check(commands.gjcheck ~= nil, "the check command is there")
+
+-- 6. with your group role set you're judged as the party is: simulated, as your role
+local myRole = "TANK"
+function UnitGroupRolesAssigned() return myRole end
+myReal.f, mageAnswer.f, sim.me.f, sim.Rogue.f = 6, 1, 3, 4.5
+rule("f", false); Run(3.1)
+want, why = rule("f", false)
+Check(want == "need" and why == "Gear Judge +3.0% as Fire: Leveling", "your role: Need on your simulated %, not Gear Judge's 6: " .. tostring(why))
+myReal.g, mageAnswer.g, sim.me.g, sim.Rogue.g = 9, 1, 3, 6
+rule("g", false); Run(3.1)
+want, why = rule("g", false)
+Check(want == "greed" and why == "Rogue: +6.0%, you: +3.0% (simulated)", "your role: compared as your role: " .. tostring(why))
+sim.me.h, myReal.h = 0.5, 8
+Check(rule("h", true) == nil, "your role: below the Need threshold as your role, whatever Gear Judge says")
+myRole = "NONE"
+myReal.i, mageAnswer.i, sim.me.i, sim.Rogue.i = 3, 1, 9, 2
+rule("i", false); Run(3.1)
+want, why = rule("i", false)
+Check(want == "need" and why == "Gear Judge +3.0%", "no role: Gear Judge's own number: " .. tostring(why))
 io.write(fails .. " failed\n" .. (fails > 0 and all or "") .. "\n")
 os.exit(fails == 0 and 0 or 1)

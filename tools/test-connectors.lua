@@ -3,6 +3,7 @@
 local fails = 0
 local function Check(c, what) io.write((c and "ok   " or "FAIL ") .. what .. "\n"); if not c then fails = fails + 1 end end
 local printed = {}
+tremove = table.remove
 format, tinsert, sort, strsplit, strlower, strtrim, strmatch = string.format, table.insert, table.sort, nil, string.lower, function(s) return (s:gsub("^%s+", ""):gsub("%s+$", "")) end, string.match
 function print(s) printed[#printed + 1] = s end
 function UnitName() return "Me" end
@@ -102,5 +103,38 @@ Check(note.text == "Gear judged by Gear Judge." and ticks[1].checked, "page: a s
 printed = {}
 SlashCmdList.PETESAUTOROLL("status")
 Check(table.concat(printed, "\n"):find("Gear judged by Gear Judge") ~= nil, "status line names it")
+-- the roll log: every roll with its reason and the rule's notes, the last 50
+ns, loaded = Setup({ CORE }, nil)
+local timers = {}
+C_Timer = { After = function(d, fn) timers[#timers + 1] = fn end }
+local function RunTimers() while #timers > 0 do table.remove(timers, 1)() end end
+local rolled = {}
+function GetLootRollItemInfo() return nil, nil, 1, nil, nil, true, true end
+function GetLootRollItemLink(id) return "|cff1eff00|Hitem:" .. id .. "|h[Thing " .. id .. "]|h|r" end
+C_Item = { GetItemInfo = function() return "Thing", nil, 2, 1, 1, "", "", 1, "INVTYPE_HEAD", nil, nil, 4, 1 end,
+	GetItemInfoInstant = function(link) return tonumber(link:match("item:(%d+)")) end }
+function GetProfessions() return end
+function RollOnLoot(id, roll) rolled[id] = roll end
+NUM_BAG_SLOTS = 0
+C_Container = { GetContainerNumFreeSlots = function() return 5, 0 end, GetContainerNumSlots = function() return 0 end }
+function time() return 1800000000 end
+function date() return "12:00" end
+local waited = false
+PetesAutoRoll.RegisterGearRule(function(link)
+	if not waited then waited = true; PetesAutoRoll.RollNote("from a try that waited"); return "wait" end
+	PetesAutoRoll.RollNote("you: |cff00ff00+3.0%|r (Need from 2%)")
+	return "need", "Gear Judge +3.0%"
+end)
+Fire("START_LOOT_ROLL", 7)
+RunTimers()
+local log = PetesAutoRollDB.log
+Check(rolled[7] == 1 and log and #log == 1 and log[1].roll == 1 and log[1].reason == "Gear Judge +3.0%", "a roll goes into the log")
+Check(#log[1].notes == 1 and log[1].notes[1] == "you: +3.0% (Need from 2%)", "its notes, colors off, none from the try that waited: " .. tostring(log[1].notes[1]))
+Check(log[1].link:find("|Hitem:7|h", 1, true) ~= nil, "the item link kept")
+for i = 100, 160 do Fire("START_LOOT_ROLL", i) RunTimers() end
+Check(#PetesAutoRollDB.log == 50 and PetesAutoRollDB.log[50].link:find("item:160") and PetesAutoRollDB.log[1].link:find("item:111"), "the last 50 kept")
+printed = {}
+SlashCmdList.PETESAUTOROLL("log 2")
+Check(#printed == 5 and printed[1]:find("the last 2 of 50") and printed[3]:find("      you: %+3.0%%"), "/par log 2: " .. table.concat(printed, " / "))
 io.write(fails .. " failed\n")
 os.exit(fails == 0 and 0 or 1)

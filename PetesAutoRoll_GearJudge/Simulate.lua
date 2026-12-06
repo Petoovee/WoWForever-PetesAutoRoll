@@ -64,10 +64,18 @@ local CLASS_ARMOR = { WARRIOR = { 3, 4 }, PALADIN = { 3, 4 }, HUNTER = { 2, 3 },
 	ROGUE = { 2, 2 }, DRUID = { 2, 2 }, PRIEST = { 1, 1 }, MAGE = { 1, 1 }, WARLOCK = { 1, 1 } }
 local SHIELD_CLASSES = { WARRIOR = true, PALADIN = true, SHAMAN = true }
 local RELIC_CLASS = { [7] = "PALADIN", [8] = "DRUID", [9] = "SHAMAN" }
--- Leveling roles a group role points to, dungeon rows first (the class has the first it knows)
+-- Leveling roles a group role points to: inside a dungeon its dungeon row first, elsewhere
+-- (a group questing in the open world) its solo row first; the class has the first it knows.
+-- A damage role picks none: Gear Judge has several damage rows per class, talents choose.
 local GROUP_ROLE = {
-	TANK = { "Leveling_TankDungeon", "Leveling_Tank", "Leveling_Bear" },
-	HEALER = { "Leveling_HealerDungeon", "Leveling_Healer" },
+	dungeon = {
+		TANK = { "Leveling_TankDungeon", "Leveling_Tank", "Leveling_Bear" },
+		HEALER = { "Leveling_HealerDungeon", "Leveling_Healer" },
+	},
+	solo = {
+		TANK = { "Leveling_Tank", "Leveling_Bear", "Leveling_TankDungeon" },
+		HEALER = { "Leveling_Healer", "Leveling_HealerDungeon" },
+	},
 }
 
 ---------------------------------------------------------------------------------------------
@@ -398,8 +406,13 @@ end
 
 -- The class's leveling role for the character's group role, when it has one (Gear Judge picks
 -- leveling roles from talents; a Talents plugin build forces one the same way).
-local function BuildRole(module, role)
-	for _, r in ipairs(GROUP_ROLE[role or ""] or {}) do
+local function InDungeon()
+	local inside, kind = IsInInstance()
+	return inside and kind == "party" or false
+end
+
+local function BuildRole(module, role, dungeon)
+	for _, r in ipairs(GROUP_ROLE[dungeon and "dungeon" or "solo"][role or ""] or {}) do
 		if module.LowLevelRoles and module.LowLevelRoles[r] then return { leveling = r } end
 	end
 	return {}
@@ -412,6 +425,10 @@ local function DualWielding(c)
 end
 
 local function PickSpec(c, module)
+	-- a profile named outright (c.spec: your own Gear Judge profile, for "/par gjcheck")
+	if c.spec and ((module.Weights and module.Weights[c.spec]) or (module.LevelingWeights and module.LevelingWeights[c.spec])) then
+		return c.spec
+	end
 	local key = module.GetSpec and module:GetSpec() or "Default"
 	if c.class == "WARRIOR" and type(key) == "string" then
 		local dw = DualWielding(c)
@@ -487,8 +504,9 @@ end
 
 -- Character c, as an inspect gives it (see Inspect.lua): class (file name), className
 -- (localized), race (file name), level, links (by slot), ranks (Gear Judge talent key ->
--- rank), points (per tree), role (group role).
--- Its weights are kept (beside it) until Gear Judge's scoring changes.
+-- rank), points (per tree), role (group role), and spec when a Gear Judge profile is named
+-- outright. Its weights are kept (beside it) until Gear Judge's scoring, its role, the
+-- dungeon-or-not or the named profile changes.
 local function Prepare(c)
 	for _, slot in ipairs(GEAR_TOTAL_SLOTS) do
 		local link = c.links[slot]
@@ -497,13 +515,15 @@ local function Prepare(c)
 	local st = State(c)
 	st.totals = st.totals or GearTotals(c.links)
 	if not st.totals then return nil, "NOT_CACHED" end
-	st.buildRole = BuildRole(modules[c.class], c.role)
+	local dungeon = InDungeon()
+	st.buildRole = BuildRole(modules[c.class], c.role, dungeon)
 	local rev = MSC.ScoringRevision or 0
-	if st.weights and st.weightsRev == rev and st.weightsRole == c.role then return st end
+	local sig = tostring(c.role) .. "|" .. tostring(dungeon) .. "|" .. tostring(c.spec)
+	if st.weights and st.weightsRev == rev and st.weightsSig == sig then return st end
 	wipe(st.caches.processed); wipe(st.caches.slot)
 	local weights, key = As(c, function(module) return BuildWeights(c, module) end)
 	if not weights then return nil, key == "ERROR" and "ERROR" or "NO_PROFILE" end
-	st.weights, st.spec, st.weightsRev, st.weightsRole = weights, key, rev, c.role
+	st.weights, st.spec, st.weightsRev, st.weightsSig = weights, key, rev, sig
 	local module = modules[c.class]
 	st.specName = module.PrettyNames and module.PrettyNames[key] or key
 	return st

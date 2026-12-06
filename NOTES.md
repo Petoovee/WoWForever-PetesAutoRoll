@@ -19,12 +19,20 @@ its settings page (`PetesAutoRollDB.connector`), else the first by label the gam
 connector registers its rules through the global `PetesAutoRoll` API (top of
 `PetesAutoRoll/PetesAutoRoll.lua`).
 
+## The roll log
+
+Every roll Pete's AutoRoll makes goes into `PetesAutoRollDB.log` (the last 50: time, item, roll,
+reason, and the lines a gear rule added with `PetesAutoRoll.RollNote`). `/par log [number]`
+prints them. It is kept in memory during play and reaches the saved file at logout or reload, so
+after a run, log out or `/reload` before reading the file.
+
 ## Checks
 
 ```sh
 lua5.1 tools/test-connectors.lua PetesAutoRoll                 # picking and loading a connector, the settings page
 cd tools/gearjudge && lua5.1 test-flow.lua ../../PetesAutoRoll_GearJudge/GearJudge.lua   # the gear rule and the report
 tools/gearjudge/run-cross.sh                                   # the simulation against Gear Judge itself (below)
+cd tools/gearjudge && lua5.1 roles.lua "$SGJ" ../../PetesAutoRoll_GearJudge   # group role -> Gear Judge profile ($SGJ: its folder)
 ```
 
 ## Judging party members without Gear Judge
@@ -43,7 +51,16 @@ logged-in character's own scores, Gear Judge's fields and its functions' environ
 The stand-in gear has no talents, buffs or gem sockets.
 
 In the game, `/par gjcheck` judges you the simulated way for the gear in your bags, beside Gear
-Judge's own numbers.
+Judge's own numbers (on the profile Gear Judge judges you by, whatever your group role).
+
+### Roles
+
+You roll for the role you play. With a group role set, everyone (you too, for Need as well) is
+judged on that role's Gear Judge leveling profile: the dungeon row inside a dungeon
+(Leveling_TankDungeon, Leveling_HealerDungeon), the solo row outside (Leveling_Tank,
+Leveling_Healer). A damage role, no role, or level 60 leaves it to Gear Judge's own pick from
+talents. With no role set, your own Need goes by Gear Judge's real number on the profile you
+have in Gear Judge. Members running Gear Judge answer on whatever they picked there.
 
 ### After a Gear Judge update
 

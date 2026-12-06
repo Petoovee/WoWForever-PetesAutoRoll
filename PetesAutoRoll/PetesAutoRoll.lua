@@ -40,6 +40,15 @@ end
 -- fn() returns one or two sentences for the status line "/par <anything>" prints.
 function API.RegisterStatus(fn) tinsert(statuses, fn) end
 
+-- A line about the roll being decided (what a gear rule weighed), kept with it in the roll
+-- log. Only for the roll in progress: notes from a try that ends in "wait" are dropped.
+-- Color codes come off; item links stay.
+local LOG_SIZE = 50
+local notes -- the roll being decided: its notes
+function API.RollNote(text)
+	if notes and text then tinsert(notes, (tostring(text):gsub("|c%x%x%x%x%x%x%x%x([^|]*)|r", "%1"))) end
+end
+
 ---------------------------------------------------------------------------------------------
 -- Connectors
 ---------------------------------------------------------------------------------------------
@@ -117,6 +126,7 @@ frame:RegisterEvent("NEW_RECIPE_LEARNED")
 
 local function Decide(rollID, tries)
 	if not PetesAutoRollDB.enabled then return end
+	notes = {}
 	local _, _, count, _, _, canNeed, canGreed = GetLootRollItemInfo(rollID)
 	local link = GetLootRollItemLink(rollID)
 	if not link then return end -- roll already over
@@ -174,6 +184,12 @@ local function Decide(rollID, tries)
 
 	myRolls[rollID] = roll
 	RollOnLoot(rollID, roll)
+	-- The roll log (PetesAutoRollDB.log): the last LOG_SIZE rolls, oldest first. "/par log".
+	local log = PetesAutoRollDB.log or {}
+	PetesAutoRollDB.log = log
+	tinsert(log, { time = time(), link = link, roll = roll, reason = reason, notes = notes })
+	while #log > LOG_SIZE do tremove(log, 1) end
+	notes = nil
 	print(format("|cff33ccffPete's AutoRoll|r: %s on %s%s", ROLL_NAMES[roll], link, reason and (" (" .. reason .. ")") or ""))
 end
 
@@ -213,10 +229,22 @@ SLASH_PETESAUTOROLL2 = "/petesautoroll"
 SlashCmdList.PETESAUTOROLL = function(msg)
 	local cmd, value = strsplit(" ", strlower(strtrim(msg or "")))
 	if cmd == "" then ns.OpenOptions() return end
+	if cmd == "log" then
+		local log, n = PetesAutoRollDB.log or {}, tonumber(value) or 10
+		if #log == 0 then print("|cff33ccffPete's AutoRoll|r: no rolls in the log yet.") return end
+		print(format("|cff33ccffPete's AutoRoll|r: the last %d of %d rolls (/par log <number> for more):", math.min(n, #log), #log))
+		for i = math.max(1, #log - n + 1), #log do
+			local e = log[i]
+			print(format("%s %s on %s%s", date("%H:%M", e.time), ROLL_NAMES[e.roll] or tostring(e.roll), e.link,
+				e.reason and (" (" .. e.reason .. ")") or ""))
+			for _, line in ipairs(e.notes or {}) do print("      " .. line) end
+		end
+		return
+	end
 	if cmd == "on" or cmd == "off" then
 		PetesAutoRollDB.enabled = cmd == "on"
 	elseif not commands[cmd] or commands[cmd](value) == false then
-		print("|cff33ccffPete's AutoRoll|r: /par (settings page) | on | off" .. (#usages > 0 and " | " .. table.concat(usages, " | ") or ""))
+		print("|cff33ccffPete's AutoRoll|r: /par (settings page) | on | off | log [number]" .. (#usages > 0 and " | " .. table.concat(usages, " | ") or ""))
 	end
 	local parts = { format("|cff33ccffPete's AutoRoll|r is %s.", PetesAutoRollDB.enabled and "|cff00ff00on|r" or "|cffff0000off|r"),
 		ns.ConnectorStatus() }

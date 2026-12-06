@@ -10,6 +10,10 @@
 --   - the rest are judged here from their last inspect (Inspect.lua), with Gear Judge's own
 --     parts run for their class, level, talents and gear (Simulate.lua): close to what their
 --     Gear Judge would say, not exactly it.
+-- You roll for the role you play: with a group role set, you are judged as the party is, on
+-- your role's Gear Judge profile (a dungeon one inside a dungeon, a solo one outside; a damage
+-- role leaves it to your talents), for Need as well; with none set, by Gear Judge's own number
+-- on the profile it judges you by. Party members' roles pick theirs the same way.
 -- Comparisons are like with like: an answer from someone's own Gear Judge against yours from
 -- yours, a simulated one against you simulated the same way. They give:
 --   - "Greed when someone in the party gains much more" (PetesAutoRollDB.gjYield): Greed
@@ -38,10 +42,39 @@ local SIMULATED = " |cff888888(simulated)|r"
 -- Asking
 ---------------------------------------------------------------------------------------------
 
+local ROLES = { TANK = true, HEALER = true, DAMAGER = true }
+
+-- The role you're playing in the group, when one is set.
+local function MyRole()
+	local role = IsInGroup() and UnitGroupRolesAssigned and UnitGroupRolesAssigned("player")
+	return ROLES[role or ""] and role or nil
+end
+
+-- You, judged the simulated way, as the party is: your data is kept until Gear Judge's scores
+-- change (your gear, talents, level); your role is read each time.
+local me
+if SGJ.RegisterCallback then SGJ.RegisterCallback("SCORES_CHANGED", function() me = nil end) end
+local function MeSimulated(link)
+	me = me or Sim.Me()
+	me.role = MyRole()
+	local r, why = Sim.Score(me, link)
+	if r then return r.upgradePct or ((r.upgrade or 0) > 0 and math.huge or 0), nil, r end
+	return nil, why
+end
+
 -- Your upgrade from link, in percent of your whole character (math.huge when Gear Judge gives
--- points but no percent: a character scoring 0). nil, reason when Gear Judge can't say.
+-- points but no percent: a character scoring 0), as you're judged for a roll: with a group
+-- role set, as the role you're playing (you roll for the role you play): simulated on that
+-- role's Gear Judge profile, a dungeon one inside a dungeon, a solo one outside, the way the
+-- party is judged; with none set, Gear Judge's own number on the profile it judges you by.
+-- Returns pct, why (nil, reason when it can't say), the result (specName), byRole.
 local function MyUpgrade(link)
 	if not SGJ.IsReady() then return nil, "NOT_READY" end
+	if MyRole() then
+		local pct, why, r = MeSimulated(link)
+		-- (the simulation not working at all: Gear Judge's own number after all)
+		if pct or (why ~= "NOT_READY" and why ~= "ERROR" and why ~= "NO_PROFILE") then return pct, why, r, true end
+	end
 	local r, why = SGJ.ScoreItem(link)
 	if not r then return nil, why end
 	if r.upgradePct then return r.upgradePct, nil, r end
@@ -87,16 +120,6 @@ local function Done(a)
 	return a.n >= GetNumSubgroupMembers() or GetTime() - a.at >= WAIT
 end
 
--- You, judged the simulated way: kept until Gear Judge's scores change (your gear, talents, level).
-local me
-if SGJ.RegisterCallback then SGJ.RegisterCallback("SCORES_CHANGED", function() me = nil end) end
-local function MeSimulated(link)
-	me = me or Sim.Me()
-	local r, why = Sim.Score(me, link)
-	if r then return r.upgradePct or ((r.upgrade or 0) > 0 and math.huge or 0) end
-	return nil, why
-end
-
 local function ResultText(pct, why)
 	if pct then return pct > 0 and format("|cff00ff00%s|r", Pct(pct)) or "no upgrade" end
 	return "|cff888888" .. (REASON[why] or why or "?") .. "|r"
@@ -105,9 +128,11 @@ end
 -- Every party member as a row { who, pct, mine, simulated, text }: pct their upgrade, mine
 -- yours judged the same way (yours from Gear Judge against their Gear Judge's answer, yours
 -- simulated against their simulated one). missing: an item or someone's gear is still loading.
-local function Party(link, a, mineReal)
+-- byRole: mine is already simulated (as your role), so it stands against both.
+local function Party(link, a, mineReal, byRole)
 	local rows, matched, missing = {}, {}, false
-	local mineSim, mineSimWhy
+	local mineSim, mineSimWhy, mineSimResult
+	if byRole then mineSim = mineReal end
 	for i = 1, GetNumSubgroupMembers() do
 		local unit = "party" .. i
 		local name = GetUnitName(unit, true) or UnitName(unit) or ("party" .. i)
@@ -125,7 +150,7 @@ local function Party(link, a, mineReal)
 				local s, why = Sim.Score(data, link)
 				if why == "NOT_CACHED" then missing = true end
 				if mineSim == nil and mineSimWhy == nil then
-					mineSim, mineSimWhy = MeSimulated(link)
+					mineSim, mineSimWhy, mineSimResult = MeSimulated(link)
 					if mineSimWhy == "NOT_CACHED" then missing = true end
 				end
 				local pct = s and (s.upgradePct or ((s.upgrade or 0) > 0 and math.huge or 0)) or nil
@@ -143,7 +168,7 @@ local function Party(link, a, mineReal)
 			rows[#rows + 1] = { who = who, pct = pct, mine = mineReal, text = who .. ": " .. ResultText(pct, r.status ~= "OK" and r.status or nil) }
 		end
 	end
-	return rows, missing, mineSim
+	return rows, missing, mineSim, mineSimResult
 end
 
 local function ByPct(x, y) return (x.pct or -math.huge) > (y.pct or -math.huge) end
@@ -152,18 +177,29 @@ local function ByPct(x, y) return (x.pct or -math.huge) > (y.pct or -math.huge) 
 -- The gear rule
 ---------------------------------------------------------------------------------------------
 
+-- What the rule weighed, for Pete's AutoRoll's roll log ("/par log")
+local function Note(text) if API.RollNote then API.RollNote(text) end end
+
 local function Rule(link, lastTry)
-	local mine, why = MyUpgrade(link)
+	local mine, why, r, byRole = MyUpgrade(link)
 	if not mine then
-		if why == "NOT_CACHED" or why == "NOT_READY" then return "wait" end
+		if why == "NOT_CACHED" or why == "NOT_READY" then
+			if not lastTry then return "wait" end
+		end
+		Note("Gear Judge: " .. (REASON[why] or why or "?"))
 		return -- can't use it, not gear: Pete's AutoRoll Greeds as usual
 	end
+	local as = r and r.specName and format(" as %s%s", r.specName, byRole and ", your role" or "") or ""
+	Note(format("you: %s%s (Need from %s%%)", Pct(mine), as, PetesAutoRollDB.gjPct))
 	if mine < PetesAutoRollDB.gjPct then return end
 	if PetesAutoRollDB.gjYield and PartyOnly() and mine ~= math.huge then
 		local a = Ask(link)
 		if not Done(a) and not lastTry then return "wait" end
-		local rows, missing = Party(link, a, mine)
+		local rows, missing = Party(link, a, mine, byRole)
 		if missing and not lastTry then return "wait" end
+		for _, row in ipairs(rows) do
+			Note(row.text .. ((row.simulated and row.mine and not byRole) and format(", you simulated: %s", Pct(row.mine)) or ""))
+		end
 		-- the biggest lead over you, each compared like with like
 		local top, lead
 		for _, row in ipairs(rows) do
@@ -173,10 +209,10 @@ local function Rule(link, lastTry)
 			end
 		end
 		if top and lead >= PetesAutoRollDB.gjYieldPct then
-			return "greed", format("%s: %s, you: %s%s", top.who, Pct(top.pct), Pct(top.mine), top.simulated and " (simulated)" or "")
+			return "greed", format("%s: %s, you: %s%s", top.who, Pct(top.pct), Pct(top.mine), (top.simulated or byRole) and " (simulated)" or "")
 		end
 	end
-	return "need", "Gear Judge " .. Pct(mine)
+	return "need", "Gear Judge " .. Pct(mine) .. (byRole and r and r.specName and (" as " .. r.specName) or "")
 end
 
 ---------------------------------------------------------------------------------------------
@@ -194,18 +230,24 @@ local function Announce(msg, wait)
 end
 
 local function Report(link, a, tries)
-	local mine, why, r = MyUpgrade(link)
-	local rows, missing, mineSim = Party(link, a, mine)
+	local mine, why, r, byRole = MyUpgrade(link)
+	local rows, missing, mineSim, mineSimResult = Party(link, a, mine, byRole)
 	if (not Done(a) or missing or why == "NOT_CACHED" or why == "NOT_READY") and tries < 20 then
 		C_Timer.After(0.5, function() Report(link, a, tries + 1) end)
 		return
 	end
 	local you = "You"
-	if r and r.specName then you = format("You (%s)", r.specName) end
+	if r and r.specName then you = format("You (%s%s)", r.specName, byRole and ", your role" or "") end
 	local anySimulated = false
 	for _, row in ipairs(rows) do anySimulated = anySimulated or row.simulated end
-	tinsert(rows, { who = UnitName("player"), pct = mine, text = you .. ": " .. ResultText(mine, why)
-		.. ((anySimulated and mineSim) and format(" |cff888888(simulated: %s)|r", Pct(mineSim)) or "") })
+	local extra = ""
+	if byRole then
+		extra = SIMULATED
+	elseif anySimulated and mineSim then
+		extra = format(" |cff888888(simulated: %s%s)|r", Pct(mineSim),
+			mineSimResult and mineSimResult.specName and (", " .. mineSimResult.specName) or "")
+	end
+	tinsert(rows, { who = UnitName("player"), pct = mine, text = you .. ": " .. ResultText(mine, why) .. extra })
 	sort(rows, ByPct)
 	if PetesAutoRollDB.partyReport then
 		print(PREFIX .. " " .. link .. " (Gear Judge, % of the whole character):")
@@ -237,10 +279,11 @@ end
 -- The check: you, simulated, against Gear Judge
 ---------------------------------------------------------------------------------------------
 
--- Every piece of gear in your bags, judged both ways; the items load first, so it may take
--- two tries.
+-- Every piece of gear in your bags, judged both ways on the profile Gear Judge judges you by
+-- (whatever your group role); the items load first, so it may take two tries.
 local function Check()
 	local data = Sim.Me()
+	data.role, data.spec = nil, (SGJ.GetSpec())
 	local count, diffs, waiting, worst = 0, 0, 0, nil
 	print(PREFIX .. ": the simulation against Gear Judge, for you and the gear in your bags:")
 	for bag = 0, NUM_BAG_SLOTS or 4 do
