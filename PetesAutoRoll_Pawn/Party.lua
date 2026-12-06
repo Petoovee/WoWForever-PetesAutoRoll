@@ -55,10 +55,19 @@ local function Value(link, scale)
 end
 
 -- Item links someone wears, by slot (for a party member: read during their inspect).
-function ns.EquippedLinks(unit)
-	local links = {}
-	for _, slot in ipairs(GEAR_SLOTS) do links[slot] = GetInventoryItemLink(unit, slot) end
-	return links
+-- An inspect can report a worn item's ID before its link (often the ranged slot): pending counts
+-- those slots, and with fill they get a bare "item:ID" link, so the item isn't taken for an empty slot.
+function ns.EquippedLinks(unit, fill)
+	local links, pending = {}, 0
+	for _, slot in ipairs(GEAR_SLOTS) do
+		links[slot] = GetInventoryItemLink(unit, slot)
+		local id = not links[slot] and GetInventoryItemID(unit, slot)
+		if id then
+			pending = pending + 1
+			if fill then links[slot] = "item:" .. id end
+		end
+	end
+	return links, pending
 end
 
 -- How strong an item is for someone next to the gear they wear: its Pawn value over the value of
@@ -108,10 +117,15 @@ function ns.RateParty(link)
 		if not data then
 			tinsert(rows, { pct = -3, who = name, text = name .. ": |cff888888not inspected yet|r" })
 		else
-			-- Their spec's Pawn scale, from their group role and the talents the inspect reported
+			-- Their spec's Pawn scale, from their group role and the talents the inspect reported:
+			-- Pawn Forever's when it is installed (made for this server's stats), else Pawn's stock one.
+			-- Pawn Forever's own extra scales (Shockadin, Battle Mage...) have no spec and never match.
 			local scaleName, specID = nil, SpecFor(unit, data)
 			for thisName, scale in pairs(PawnCommon.Scales) do
-				if specID and scale.Provider == "Classic" and scale.ClassID == data.classID and scale.SpecID == specID then scaleName = thisName end
+				if specID and scale.ClassID == data.classID and scale.SpecID == specID then
+					if scale.Provider == "PawnForever" then scaleName = thisName; break end
+					if scale.Provider == "Classic" then scaleName = thisName end
+				end
 			end
 			local newValue = scaleName and Value(link, scaleName) or 0
 			local result, pct, strength
@@ -124,19 +138,23 @@ function ns.RateParty(link)
 			else
 				-- Compare against the slot it would replace: the weaker of two rings/trinkets/one-handers,
 				-- both hands for a two-hander. A shield in the off hand isn't replaced by a one-hander.
-				local current = nil
+				local current, unrated = nil, false
 				for _, slot in ipairs(slots) do
 					local equipped = data.links[slot]
 					local otherLoc = equipped and select(4, C_Item.GetItemInfoInstant(equipped))
 					local skip = equipLoc == "INVTYPE_WEAPON" and slot == 17 and otherLoc ~= "INVTYPE_WEAPON" and otherLoc ~= "INVTYPE_WEAPONOFFHAND"
-					local v = equipped and Value(equipped, scaleName) or 0
-					if equipped and Value(equipped, scaleName) == nil then missing = true end
+					local v = equipped and Value(equipped, scaleName)
+					if equipped and v == nil then missing, unrated = true, unrated or not skip end
+					v = v or 0
 					if not skip then
 						if equipLoc == "INVTYPE_2HWEAPON" then current = (current or 0) + v
 						else current = current and math.min(current, v) or v end
 					end
 				end
-				if not current or current <= 0 then
+				if unrated then
+					-- What they wear there hasn't loaded: not an empty slot, just unknown for now
+					result, pct = "|cff888888their gear hasn't loaded|r", -3
+				elseif not current or current <= 0 then
 					local loading
 					strength, loading = ns.Strength(link, scaleName, data.links)
 					missing = missing or loading
@@ -211,8 +229,8 @@ local function NextInspect()
 	if guid and CanInspect(unit) and CheckInteractDistance(unit, 1) and not (InspectFrame and InspectFrame:IsShown()) then
 		inspecting = { unit = unit, guid = guid }
 		NotifyInspect(unit)
-		C_Timer.After(3, function() -- no answer: give up on this one
-			if inspecting and inspecting.guid == guid then inspecting = nil; NextInspect() end
+		C_Timer.After(3, function() -- no answer: give up on this one (unless it answered and is being read)
+			if inspecting and inspecting.guid == guid and not inspecting.answered then inspecting = nil; NextInspect() end
 		end)
 	else
 		NextInspect() -- out of range or offline: keep the last data we have
@@ -250,13 +268,20 @@ frame:SetScript("OnEvent", function(_, event, arg1)
 		if link then Report(link) end
 	elseif event == "GROUP_ROSTER_UPDATE" and WantInspects() then
 		QueueParty()
-	elseif event == "INSPECT_READY" and inspecting and arg1 == inspecting.guid then
+	elseif event == "INSPECT_READY" and inspecting and arg1 == inspecting.guid and not inspecting.answered then
 		local unit = inspecting.unit
-		C_Timer.After(0.3, function() -- give the client a moment to fill in the item links
+		inspecting.answered = true
+		local function Read(tries) -- give the client a moment to fill in the item links
 			if UnitGUID(unit) == arg1 then
+				-- Wait (up to 3 s) for every worn item's link; a missing one would read as an empty slot
+				local links, pending = ns.EquippedLinks(unit, tries >= 10)
+				if pending > 0 and tries < 10 then
+					C_Timer.After(0.3, function() Read(tries + 1) end)
+					return
+				end
 				local className, classFile, classID = UnitClass(unit)
 				local data = { time = time(), level = UnitLevel(unit), class = classFile, className = className, classID = classID,
-					links = ns.EquippedLinks(unit) }
+					links = links }
 				-- Their spec = the talent tree with the most points, read before ClearInspectPlayer clears it.
 				-- Forever puts the three trees side by side in one modern talent tree: x < 4000 is tree 1,
 				-- < 8000 tree 2, the rest tree 3, the same order as Pawn's spec numbers (Warrior: Arms, Fury, Prot) except druids, fixed below.
@@ -289,7 +314,8 @@ frame:SetScript("OnEvent", function(_, event, arg1)
 			ClearInspectPlayer()
 			inspecting = nil
 			C_Timer.After(0.5, NextInspect) -- small gap so the server doesn't throttle inspects
-		end)
+		end
+		C_Timer.After(0.3, function() Read(0) end)
 	end
 end)
 
